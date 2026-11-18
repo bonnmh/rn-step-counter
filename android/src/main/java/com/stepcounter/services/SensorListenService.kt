@@ -220,9 +220,8 @@ abstract class SensorListenService(
     sensorClockAnchorNs = null
     wallClockAnchorMs = nowMs
     resetSessionState()
-    val infoMap = buildStepsSensorInfo(sensor)
-    counterModule.sendDeviceEvent("stepsSensorInfo", infoMap)
-    Log.d(TAG_NAME, "SensorManager.stepsSensorInfo: $infoMap")
+    Log.d(TAG_NAME, "SensorManager.stepsSensorInfo: ${sensor.name} (${sensor.vendor})")
+    counterModule.sendDeviceEvent("stepsSensorInfo", buildStepsSensorInfo(sensor))
     isListening = sensorManager.registerListener(this, sensor, samplingPeriodUs)
     if (isListening) {
       counterModule.sendDeviceEvent("stepCounterUpdate", stepsParamsMap)
