@@ -143,8 +143,12 @@ abstract class SensorListenService(
   /**
    * Whether the underlying Android sensor listener is currently registered.
    */
+  @Volatile
   var isListening: Boolean = false
     private set
+
+  @Volatile
+  private var hostPaused: Boolean = false
 
   /**
    * Reset in-memory session state before a new counting session starts.
@@ -153,8 +157,48 @@ abstract class SensorListenService(
   }
 
   /**
+   * Whether [startService] should immediately emit an initial `stepCounterUpdate` snapshot
+   * before the hardware sensor delivers a sample. Subclasses backed by `TYPE_STEP_COUNTER`
+   * override this to avoid emitting misleading `0`-step events prior to hardware delivery.
+   */
+  protected open fun shouldEmitInitialSnapshotOnStart(): Boolean = true
+
+  /**
+   * Refresh the active sensor listener after the host activity returns from background.
+   * Defaults to requesting a hardware FIFO flush without tearing down the registration.
+   */
+  protected open fun refreshListenerOnResume() {
+    try {
+      sensorManager.flush(this)
+    } catch (e: Throwable) {
+      Log.d(TAG_NAME, "SensorManager.flush on resume ignored: ${e.message}")
+    }
+  }
+
+  /**
+   * Unregister and re-register the underlying listener while preserving in-memory session state.
+   * Needed for `REPORTING_MODE_ON_CHANGE` sensors such as `TYPE_STEP_COUNTER`, whose background
+   * connections are disabled by Android 9+ `SensorService` and only deliver an immediate latest
+   * reading on registration when returning to foreground.
+   */
+  protected fun rebindListenerPreservingState(): Boolean {
+    val sensor = detectedSensor ?: return false
+    return try {
+      sensorManager.unregisterListener(this)
+      val registered = sensorManager.registerListener(this, sensor, samplingPeriodUs)
+      isListening = registered
+      registered
+    } catch (e: Throwable) {
+      Log.w(TAG_NAME, "Failed to rebind sensor listener on resume", e)
+      isListening = false
+      false
+    }
+  }
+
+  /**
    * Start date of the step counting. UTC milliseconds
    */
+  @Volatile
   protected var startDate: Long = System.currentTimeMillis()
 
   /**
@@ -219,11 +263,12 @@ abstract class SensorListenService(
     lastEventEpochMs = nowMs
     sensorClockAnchorNs = null
     wallClockAnchorMs = nowMs
+    hostPaused = false
     resetSessionState()
     Log.d(TAG_NAME, "SensorManager.stepsSensorInfo: ${sensor.name} (${sensor.vendor})")
     counterModule.sendDeviceEvent("stepsSensorInfo", buildStepsSensorInfo(sensor))
     isListening = sensorManager.registerListener(this, sensor, samplingPeriodUs)
-    if (isListening) {
+    if (isListening && shouldEmitInitialSnapshotOnStart()) {
       counterModule.sendDeviceEvent("stepCounterUpdate", stepsParamsMap)
     }
   }
@@ -235,6 +280,7 @@ abstract class SensorListenService(
     Log.d(TAG_NAME, "SensorListenService.stopService")
     sensorManager.unregisterListener(this)
     isListening = false
+    hostPaused = false
   }
 
   /**
@@ -321,6 +367,12 @@ abstract class SensorListenService(
    * @see Activity.onResume
    */
   override fun onHostResume() {
+    if (!hostPaused || !isListening) {
+      hostPaused = false
+      return
+    }
+    hostPaused = false
+    refreshListenerOnResume()
   }
 
   /**
@@ -329,6 +381,7 @@ abstract class SensorListenService(
    * @see Activity.onPause
    */
   override fun onHostPause() {
+    hostPaused = true
   }
 
   /**
